@@ -187,21 +187,33 @@ def format_report(result: dict) -> str:
         observed_price = obs.get("observed_price")
         anchored_price = obs.get("anchored_price")
 
-        if observed_price is not None and anchored_price is not None:
-            delta = obs.get("delta")
-            if delta is None:
-                delta = round(float(observed_price) - float(anchored_price), 2)
-            delta_pct = obs.get("delta_pct")
+        def _to_float(value):
+            if value is None or isinstance(value, bool):
+                return None
+            try:
+                parsed = float(value)
+            except (TypeError, ValueError):
+                return None
+            return parsed if parsed == parsed and parsed not in (float("inf"), float("-inf")) else None
+
+        observed_val = _to_float(observed_price)
+        anchored_val = _to_float(anchored_price)
+
+        if observed_val is not None and anchored_val is not None:
+            delta_val = _to_float(obs.get("delta"))
+            if delta_val is None:
+                delta_val = round(observed_val - anchored_val, 2)
+            delta_pct_val = _to_float(obs.get("delta_pct"))
             source = obs.get("source")
 
-            fmt_eur = lambda v: f"{float(v):,.0f} €".replace(",", ".")
-            sign = "+" if float(delta) > 0 else ""
-            pct_part = f" ({sign}{float(delta_pct):.2f}%)" if delta_pct is not None else ""
+            fmt_eur = lambda v: f"{v:,.0f} €".replace(",", ".")
+            sign = "+" if delta_val > 0 else ""
+            pct_part = f" ({sign}{delta_pct_val:.2f}%)" if delta_pct_val is not None else ""
             source_part = f" via {source}" if source else ""
 
             detail = (
-                f"  Zweitpreis{source_part}: {fmt_eur(observed_price)} "
-                f"vs. Anker {fmt_eur(anchored_price)} ({sign}{fmt_eur(delta)}{pct_part})"
+                f"  Zweitpreis{source_part}: {fmt_eur(observed_val)} "
+                f"vs. Anker {fmt_eur(anchored_val)} ({sign}{fmt_eur(delta_val)}{pct_part})"
             )
             return f"{base}\n{detail}"
 
