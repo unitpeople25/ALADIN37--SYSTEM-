@@ -1,3 +1,4 @@
+import json
 """
 ALADIN37 - Intelligence Pipeline (Orchestrator)
 Phase 5
@@ -23,6 +24,37 @@ DECISION_THRESHOLDS = {
     "WEITER_PRUEFEN": 45,
     # alles darunter -> ABLEHNEN
 }
+
+
+def _has_seen_secondary_price(
+    event_repo,
+    listing_id: int,
+    observed_price: float,
+    source: str | None,
+) -> bool:
+    """Return True if SECONDARY_PRICE_OBSERVED already exists for (observed_price, source)."""
+    for event in event_repo.history(listing_id):
+        if event["event_type"] != "SECONDARY_PRICE_OBSERVED":
+            continue
+
+        raw_payload = event["payload"]
+        if isinstance(raw_payload, str):
+            try:
+                payload = json.loads(raw_payload)
+            except (json.JSONDecodeError, TypeError):
+                continue
+        elif isinstance(raw_payload, dict):
+            payload = raw_payload
+        else:
+            continue
+
+        if (
+            payload.get("observed_price") == observed_price
+            and payload.get("source") == source
+        ):
+            return True
+
+    return False
 
 
 def decide(total_score: float) -> str:
@@ -77,10 +109,32 @@ def process_raw_input(raw_input: dict, listing_repo: ListingRepository = None,
     fuzzy_match = dedupe.find_best_match(normalized, candidates)
 
     if fuzzy_match:
-        event_repo.add(fuzzy_match["listing_id"], "DUPLICATE_DETECTED_FUZZY", fuzzy_match)
+        matched_id = fuzzy_match["listing_id"]
+        source = raw_input.get("source")
+
+        event_repo.add(matched_id, "DUPLICATE_DETECTED_FUZZY", fuzzy_match)
+
+        price_observation = listing_repo.observe_price(
+            matched_id,
+            normalized.get("price"),
+            source=source,
+        )
+        if price_observation and not _has_seen_secondary_price(
+            event_repo,
+            matched_id,
+            price_observation["observed_price"],
+            price_observation["source"],
+        ):
+            event_repo.add(matched_id, "SECONDARY_PRICE_OBSERVED", price_observation)
+
         inbox_repo.mark_processed(inbox_id)
-        return {"status": "duplicate", "listing_id": fuzzy_match["listing_id"],
-                "match_type": "fuzzy", "identity_score": fuzzy_match["total"]}
+        return {
+            "status": "duplicate",
+            "listing_id": matched_id,
+            "match_type": "fuzzy",
+            "identity_score": fuzzy_match["total"],
+            "price_observation": price_observation,
+        }
 
     # Kein Duplikat -> neues Listing anlegen
     listing_id = listing_repo.create({
@@ -128,7 +182,30 @@ def process_raw_input(raw_input: dict, listing_repo: ListingRepository = None,
 def format_report(result: dict) -> str:
     """Formatiert ein Scoring-Ergebnis wie im ALADIN37-Referenzoutput."""
     if result.get("status") == "duplicate":
-        return f"Duplikat erkannt (Listing #{result['listing_id']}, Match: {result['match_type']})"
+        base = f"Duplikat erkannt (Listing #{result['listing_id']}, Match: {result['match_type']})"
+        obs = result.get("price_observation") or {}
+        observed_price = obs.get("observed_price")
+        anchored_price = obs.get("anchored_price")
+
+        if observed_price is not None and anchored_price is not None:
+            delta = obs.get("delta")
+            if delta is None:
+                delta = round(float(observed_price) - float(anchored_price), 2)
+            delta_pct = obs.get("delta_pct")
+            source = obs.get("source")
+
+            fmt_eur = lambda v: f"{float(v):,.0f} €".replace(",", ".")
+            sign = "+" if float(delta) > 0 else ""
+            pct_part = f" ({sign}{float(delta_pct):.2f}%)" if delta_pct is not None else ""
+            source_part = f" via {source}" if source else ""
+
+            detail = (
+                f"  Zweitpreis{source_part}: {fmt_eur(observed_price)} "
+                f"vs. Anker {fmt_eur(anchored_price)} ({sign}{fmt_eur(delta)}{pct_part})"
+            )
+            return f"{base}\n{detail}"
+
+        return base
 
     n = result["normalized"]
     s = result["scores"]

@@ -116,3 +116,48 @@ class ListingRepository:
         ))
         conn.commit()
         conn.close()
+
+
+    def observe_price(
+        self,
+        listing_id: int,
+        observed_price: float | None,
+        source: str | None = None,
+        *,
+        min_delta_abs: float = 1.0,
+    ) -> dict | None:
+        """
+        Compare an observed duplicate price against the anchored listings.price.
+        Does NOT mutate listings.price; returns a payload dict when a non-trivial
+        difference is observed, or None when prices match or price is missing.
+        """
+        if observed_price is None:
+            return None
+
+        conn = get_connection()
+        row = conn.execute(
+            "SELECT id, price, source FROM listings WHERE id = ?",
+            (listing_id,),
+        ).fetchone()
+        conn.close()
+
+        if not row or row["price"] is None:
+            return None
+
+        anchored_price = float(row["price"])
+        new_price = float(observed_price)
+        delta = round(new_price - anchored_price, 2)
+
+        if abs(delta) < min_delta_abs:
+            return None
+
+        delta_pct = round((delta / anchored_price) * 100, 2) if anchored_price else None
+
+        return {
+            "anchored_price": anchored_price,
+            "observed_price": new_price,
+            "delta": delta,
+            "delta_pct": delta_pct,
+            "source": source,
+            "price_updated": False,
+        }
